@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Shield,
   Lock,
@@ -16,12 +16,14 @@ import {
   XCircle,
   Save,
   Radio,
+  AlertCircle,
 } from 'lucide-react';
 import type { AppConfig, OrderStatus, UnlockOrder } from '../types/supabase';
 import type { BcvRateResult } from '../lib/bcvRate';
 import { fetchLiveBcvRate, formatBolivares } from '../lib/bcvRate';
 import {
   createManualApprovedOrder,
+  DEFAULT_APP_CONFIG,
   fetchAllOrders,
   fetchAppConfig,
   isSupabaseConfigured,
@@ -35,13 +37,35 @@ interface AdminPanelProps {
   onLiveRateUpdated: (next: BcvRateResult) => void;
 }
 
-const ADMIN_PIN = (import.meta.env.VITE_ADMIN_PIN as string | undefined) || '2026';
+interface ConfigFormState {
+  price_usd: string;
+  bcv_rate: string;
+  pago_movil_holder: string;
+  pago_movil_bank: string;
+  pago_movil_phone: string;
+  pago_movil_ci: string;
+  support_whatsapp: string;
+}
+
+const ADMIN_PIN = (import.meta.env.VITE_ADMIN_PIN || '2026').trim();
 const ADMIN_AUTH_SESSION_KEY = 'chatwrapped_admin_authed';
 
 const METHOD_LABELS: Record<string, string> = {
   pago_movil: 'Pago Móvil',
   manual: 'Regalo / Manual',
 };
+
+function toConfigFormState(cfg: AppConfig): ConfigFormState {
+  return {
+    price_usd: String(cfg.price_usd),
+    bcv_rate: String(cfg.bcv_rate),
+    pago_movil_holder: cfg.pago_movil_holder,
+    pago_movil_bank: cfg.pago_movil_bank,
+    pago_movil_phone: cfg.pago_movil_phone,
+    pago_movil_ci: cfg.pago_movil_ci,
+    support_whatsapp: cfg.support_whatsapp,
+  };
+}
 
 function normalizeWhatsappNumber(raw: string | null): string {
   if (!raw) return '';
@@ -76,6 +100,7 @@ export function AdminPanel({
   const [pinError, setPinError] = useState(false);
 
   const [orders, setOrders] = useState<UnlockOrder[]>([]);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('pending');
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
@@ -90,42 +115,61 @@ export function AdminPanel({
   const [creatingGift, setCreatingGift] = useState(false);
   const [lastGiftOrder, setLastGiftOrder] = useState<UnlockOrder | null>(null);
 
-  // Configuración app_config (solo Pago Móvil + Soporte + Precio + Tasa BCV respaldo)
-  const [configForm, setConfigForm] = useState<Omit<AppConfig, 'id' | 'updated_at'> | null>(
-    null
+  // Estado del formulario de configuración: inicializado UNA sola vez al cargar
+  const [configForm, setConfigForm] = useState<ConfigFormState>(() =>
+    toConfigFormState(DEFAULT_APP_CONFIG)
   );
   const [savingConfig, setSavingConfig] = useState(false);
   const [configFeedback, setConfigFeedback] = useState<string | null>(null);
 
-  const loadAdminData = useCallback(async () => {
+  // Refs estables para evitar re-ejecución de useEffect y sobreescritura al escribir
+  const hasHydratedConfigRef = useRef(false);
+  const onLiveRateUpdatedRef = useRef(onLiveRateUpdated);
+  onLiveRateUpdatedRef.current = onLiveRateUpdated;
+
+  const loadAdminData = useCallback(async (forceHydrateConfig = false) => {
     setLoadingOrders(true);
-    const [ordersRes, cfg] = await Promise.all([fetchAllOrders(), fetchAppConfig()]);
-    setOrders(ordersRes.data);
-    setConfigForm({
-      price_usd: cfg.price_usd,
-      bcv_rate: cfg.bcv_rate,
-      pago_movil_holder: cfg.pago_movil_holder,
-      pago_movil_bank: cfg.pago_movil_bank,
-      pago_movil_phone: cfg.pago_movil_phone,
-      pago_movil_ci: cfg.pago_movil_ci,
-      support_whatsapp: cfg.support_whatsapp,
-    });
+    setOrdersError(null);
 
-    const liveRate = await fetchLiveBcvRate(cfg.bcv_rate);
-    setBcvRateInfo(liveRate);
-    onLiveRateUpdated(liveRate);
-    setLoadingOrders(false);
-  }, [onLiveRateUpdated]);
+    try {
+      const [ordersRes, cfg] = await Promise.all([fetchAllOrders(), fetchAppConfig()]);
 
-  useEffect(() => {
-    if (authed) {
-      void loadAdminData();
+      if (ordersRes.error) {
+        setOrdersError(ordersRes.error);
+      } else {
+        setOrders(ordersRes.data);
+      }
+
+      // Cargar valores iniciales en el formulario UNA sola vez para no pisar lo que escribe el usuario
+      if (!hasHydratedConfigRef.current || forceHydrateConfig) {
+        setConfigForm(toConfigFormState(cfg));
+        hasHydratedConfigRef.current = true;
+      }
+
+      // Consultar tasa BCV en vivo sin bloquear el estado de órdenes si falla
+      const liveRate = await fetchLiveBcvRate(cfg.bcv_rate);
+      setBcvRateInfo(liveRate);
+      onLiveRateUpdatedRef.current(liveRate);
+    } catch (err) {
+      setOrdersError(
+        err instanceof Error
+          ? err.message
+          : 'Error inesperado al cargar los datos del panel.'
+      );
+    } finally {
+      setLoadingOrders(false);
     }
+  }, []);
+
+  // Carga inicial única al autenticarse
+  useEffect(() => {
+    if (!authed) return;
+    void loadAdminData(false);
   }, [authed, loadAdminData]);
 
   const handlePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (pinInput.trim() === ADMIN_PIN.trim()) {
+    if (pinInput.trim() === ADMIN_PIN) {
       setAuthed(true);
       setPinError(false);
       try {
@@ -140,55 +184,81 @@ export function AdminPanel({
 
   const handleOrderAction = async (id: string, status: OrderStatus) => {
     setUpdatingOrderId(id);
-    const { data } = await updateOrderStatus(id, status);
-    if (data) {
-      setOrders((prev) => prev.map((o) => (o.id === id ? data : o)));
+    try {
+      const { data } = await updateOrderStatus(id, status);
+      if (data) {
+        setOrders((prev) => prev.map((o) => (o.id === id ? data : o)));
+      }
+    } finally {
+      setUpdatingOrderId(null);
     }
-    setUpdatingOrderId(null);
   };
 
   const handleCreateManualCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreatingGift(true);
-    const { data } = await createManualApprovedOrder(
-      giftName.trim() || 'Regalo VIP',
-      giftWhatsapp.trim() || undefined
-    );
-    setCreatingGift(false);
-    if (data) {
-      setOrders((prev) => [data, ...prev]);
-      setLastGiftOrder(data);
-      setGiftName('');
-      setGiftWhatsapp('');
+    try {
+      const { data } = await createManualApprovedOrder(
+        giftName.trim() || 'Regalo VIP',
+        giftWhatsapp.trim() || undefined
+      );
+      if (data) {
+        setOrders((prev) => [data, ...prev]);
+        setLastGiftOrder(data);
+        setGiftName('');
+        setGiftWhatsapp('');
+      }
+    } finally {
+      setCreatingGift(false);
     }
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!configForm) return;
     setSavingConfig(true);
     setConfigFeedback(null);
 
-    const { data, error } = await updateAppConfig(configForm);
-    setSavingConfig(false);
+    try {
+      const parsedPrice = parseFloat(configForm.price_usd.replace(',', '.'));
+      const parsedBcv = parseFloat(configForm.bcv_rate.replace(',', '.'));
 
-    if (error || !data) {
-      setConfigFeedback(`Error al guardar: ${error || 'Desconocido'}`);
-      return;
-    }
+      const { data, error } = await updateAppConfig({
+        price_usd: Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 3,
+        bcv_rate: Number.isFinite(parsedBcv) && parsedBcv > 0 ? parsedBcv : 64.5,
+        pago_movil_holder: configForm.pago_movil_holder,
+        pago_movil_bank: configForm.pago_movil_bank,
+        pago_movil_phone: configForm.pago_movil_phone,
+        pago_movil_ci: configForm.pago_movil_ci,
+        support_whatsapp: configForm.support_whatsapp,
+      });
 
-    onConfigUpdated(data);
-    if (bcvRateInfo?.source === 'fallback') {
-      const updatedFallback: BcvRateResult = {
-        rate: data.bcv_rate,
-        source: 'fallback',
-        fetchedAt: null,
-      };
-      setBcvRateInfo(updatedFallback);
-      onLiveRateUpdated(updatedFallback);
+      if (error || !data) {
+        setConfigFeedback(`Error al guardar: ${error || 'Desconocido'}`);
+        return;
+      }
+
+      setConfigForm(toConfigFormState(data));
+      onConfigUpdated(data);
+
+      if (bcvRateInfo?.source === 'fallback') {
+        const updatedFallback: BcvRateResult = {
+          rate: data.bcv_rate,
+          source: 'fallback',
+          fetchedAt: null,
+        };
+        setBcvRateInfo(updatedFallback);
+        onLiveRateUpdatedRef.current(updatedFallback);
+      }
+
+      setConfigFeedback('Configuración guardada y sincronizada en Supabase ✅');
+      setTimeout(() => setConfigFeedback(null), 3500);
+    } catch (err) {
+      setConfigFeedback(
+        err instanceof Error ? `Error al guardar: ${err.message}` : 'Error al guardar.'
+      );
+    } finally {
+      setSavingConfig(false);
     }
-    setConfigFeedback('Configuración guardada y sincronizada en Supabase ✅');
-    setTimeout(() => setConfigFeedback(null), 3500);
   };
 
   const handleCopyCode = async (code: string) => {
@@ -274,8 +344,12 @@ export function AdminPanel({
       ? orders
       : orders.filter((o) => o.status === statusFilter);
 
-  const activeRate = bcvRateInfo?.rate ?? configForm?.bcv_rate ?? 64.5;
-  const previewPriceUsd = configForm?.price_usd ?? 3;
+  const parsedFormBcv = parseFloat(configForm.bcv_rate.replace(',', '.'));
+  const parsedFormPrice = parseFloat(configForm.price_usd.replace(',', '.'));
+  const activeRate =
+    bcvRateInfo?.rate ?? (Number.isFinite(parsedFormBcv) && parsedFormBcv > 0 ? parsedFormBcv : 64.5);
+  const previewPriceUsd =
+    Number.isFinite(parsedFormPrice) && parsedFormPrice >= 0 ? parsedFormPrice : 0;
   const previewBs = Math.round(previewPriceUsd * activeRate * 100) / 100;
 
   return (
@@ -321,9 +395,9 @@ export function AdminPanel({
 
           <button
             type="button"
-            onClick={() => void loadAdminData()}
+            onClick={() => void loadAdminData(false)}
             disabled={loadingOrders}
-            className="inline-flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-bold text-white transition cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-xl bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-bold text-white transition cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingOrders ? 'animate-spin' : ''}`} />
             Actualizar
@@ -362,6 +436,13 @@ export function AdminPanel({
                   ))}
                 </div>
               </div>
+
+              {ordersError && (
+                <div className="flex items-start gap-2 rounded-xl bg-red-500/15 border border-red-500/35 px-3.5 py-2.5 text-xs text-red-200">
+                  <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0 mt-0.5" />
+                  <span>{ordersError}</span>
+                </div>
+              )}
 
               {loadingOrders && orders.length === 0 ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-sm text-white/50">
@@ -624,158 +705,162 @@ export function AdminPanel({
                 </div>
               </div>
 
-              {configForm && (
-                <form onSubmit={handleSaveConfig} className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-white/55 mb-1">
-                        Precio (USD)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={configForm.price_usd}
-                        onChange={(e) =>
-                          setConfigForm({
-                            ...configForm,
-                            price_usd: parseFloat(e.target.value) || 0,
-                          })
-                        }
-                        className="w-full rounded-xl bg-black/50 border border-white/15 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-sm font-bold text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-white/55 mb-1">
-                        Tasa BCV (Respaldo)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={configForm.bcv_rate}
-                        onChange={(e) =>
-                          setConfigForm({
-                            ...configForm,
-                            bcv_rate: parseFloat(e.target.value) || 0,
-                          })
-                        }
-                        className="w-full rounded-xl bg-black/50 border border-white/15 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-sm font-bold text-[#22C55E]"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-[10.5px] text-white/45 leading-snug">
-                    La tasa se toma automáticamente de la API BCV en vivo. El valor de respaldo solo se usa si la API externa no responde.
-                  </p>
-
-                  <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
-                    <p className="text-[10px] font-bold uppercase text-[#22C55E]">
-                      Datos de Pago Móvil
-                    </p>
-                    <div>
-                      <label className="block text-[10px] text-white/50 mb-1">
-                        Titular / Nombre comercial
-                      </label>
-                      <input
-                        type="text"
-                        value={configForm.pago_movil_holder}
-                        onChange={(e) =>
-                          setConfigForm({
-                            ...configForm,
-                            pago_movil_holder: e.target.value,
-                          })
-                        }
-                        placeholder="Ej. ChatWrapped VE / Tu Nombre"
-                        className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-white/50 mb-1">
-                        Banco
-                      </label>
-                      <input
-                        type="text"
-                        value={configForm.pago_movil_bank}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, pago_movil_bank: e.target.value })
-                        }
-                        placeholder="Ej. Banesco (0134)"
-                        className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] text-white/50 mb-1">
-                          Teléfono
-                        </label>
-                        <input
-                          type="text"
-                          value={configForm.pago_movil_phone}
-                          onChange={(e) =>
-                            setConfigForm({
-                              ...configForm,
-                              pago_movil_phone: e.target.value,
-                            })
-                          }
-                          placeholder="0414-1234567"
-                          className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-white/50 mb-1">
-                          Cédula / RIF
-                        </label>
-                        <input
-                          type="text"
-                          value={configForm.pago_movil_ci}
-                          onChange={(e) =>
-                            setConfigForm({ ...configForm, pago_movil_ci: e.target.value })
-                          }
-                          placeholder="V-25000000"
-                          className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
-                    <p className="text-[10px] font-bold uppercase text-[#25D366]">
-                      WhatsApp de Soporte
-                    </p>
+              <form onSubmit={handleSaveConfig} className="space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-white/55 mb-1">
+                      Precio (USD)
+                    </label>
                     <input
                       type="text"
-                      value={configForm.support_whatsapp}
+                      inputMode="decimal"
+                      value={configForm.price_usd}
                       onChange={(e) =>
-                        setConfigForm({
-                          ...configForm,
-                          support_whatsapp: e.target.value,
-                        })
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          price_usd: e.target.value,
+                        }))
                       }
-                      placeholder="Ej. 584141234567"
-                      className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
+                      placeholder="3.00"
+                      className="w-full rounded-xl bg-black/50 border border-white/15 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-sm font-bold text-white"
                     />
                   </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-white/55 mb-1">
+                      Tasa BCV (Respaldo)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={configForm.bcv_rate}
+                      onChange={(e) =>
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          bcv_rate: e.target.value,
+                        }))
+                      }
+                      placeholder="64.50"
+                      className="w-full rounded-xl bg-black/50 border border-white/15 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-sm font-bold text-[#22C55E]"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10.5px] text-white/45 leading-snug">
+                  La tasa se toma automáticamente de la API BCV en vivo. El valor de respaldo solo se usa si la API externa no responde.
+                </p>
 
-                  {configFeedback && (
-                    <p className="text-xs font-semibold text-[#22C55E] text-center">
-                      {configFeedback}
-                    </p>
+                <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
+                  <p className="text-[10px] font-bold uppercase text-[#22C55E]">
+                    Datos de Pago Móvil
+                  </p>
+                  <div>
+                    <label className="block text-[10px] text-white/50 mb-1">
+                      Titular / Nombre comercial
+                    </label>
+                    <input
+                      type="text"
+                      value={configForm.pago_movil_holder}
+                      onChange={(e) =>
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          pago_movil_holder: e.target.value,
+                        }))
+                      }
+                      placeholder="Ej. ChatWrapped VE / Tu Nombre"
+                      className="w-full rounded-lg bg-black/50 border border-white/12 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-white/50 mb-1">
+                      Banco
+                    </label>
+                    <input
+                      type="text"
+                      value={configForm.pago_movil_bank}
+                      onChange={(e) =>
+                        setConfigForm((prev) => ({
+                          ...prev,
+                          pago_movil_bank: e.target.value,
+                        }))
+                      }
+                      placeholder="Ej. Banesco (0134)"
+                      className="w-full rounded-lg bg-black/50 border border-white/12 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-white/50 mb-1">
+                        Teléfono
+                      </label>
+                      <input
+                        type="text"
+                        value={configForm.pago_movil_phone}
+                        onChange={(e) =>
+                          setConfigForm((prev) => ({
+                            ...prev,
+                            pago_movil_phone: e.target.value,
+                          }))
+                        }
+                        placeholder="0414-1234567"
+                        className="w-full rounded-lg bg-black/50 border border-white/12 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-white/50 mb-1">
+                        Cédula / RIF
+                      </label>
+                      <input
+                        type="text"
+                        value={configForm.pago_movil_ci}
+                        onChange={(e) =>
+                          setConfigForm((prev) => ({
+                            ...prev,
+                            pago_movil_ci: e.target.value,
+                          }))
+                        }
+                        placeholder="V-25000000"
+                        className="w-full rounded-lg bg-black/50 border border-white/12 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
+                  <p className="text-[10px] font-bold uppercase text-[#25D366]">
+                    WhatsApp de Soporte
+                  </p>
+                  <input
+                    type="text"
+                    value={configForm.support_whatsapp}
+                    onChange={(e) =>
+                      setConfigForm((prev) => ({
+                        ...prev,
+                        support_whatsapp: e.target.value,
+                      }))
+                    }
+                    placeholder="Ej. 584141234567"
+                    className="w-full rounded-lg bg-black/50 border border-white/12 focus:border-[#22C55E] focus:outline-none px-3 py-2 text-xs text-white"
+                  />
+                </div>
+
+                {configFeedback && (
+                  <p className="text-xs font-semibold text-[#22C55E] text-center">
+                    {configFeedback}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="w-full py-3 rounded-2xl bg-white hover:bg-white/90 text-black font-display font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
+                >
+                  {savingConfig ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
                   )}
-
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="w-full py-3 rounded-2xl bg-white hover:bg-white/90 text-black font-display font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition"
-                  >
-                    {savingConfig ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Save className="w-4 h-4" />
-                    )}
-                    Guardar configuración
-                  </button>
-                </form>
-              )}
+                  Guardar configuración
+                </button>
+              </form>
             </div>
           </section>
         </div>

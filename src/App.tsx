@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ChatAnalytics } from './types/chat';
 import type { AppConfig } from './types/supabase';
 import type { BcvRateResult } from './lib/bcvRate';
@@ -65,10 +65,14 @@ export function App() {
     };
   }, []);
 
-  const navigateTo = (path: string) => {
+  const navigateTo = useCallback((path: string) => {
     window.history.pushState({}, '', path);
     setAdminRoute(isAdminPath());
-  };
+  }, []);
+
+  const handleBackToApp = useCallback(() => {
+    navigateTo('/');
+  }, [navigateTo]);
 
   const handleFileSelected = async (file: File) => {
     setParseError(null);
@@ -107,9 +111,9 @@ export function App() {
   if (adminRoute) {
     return (
       <AdminPanel
-        onBackToApp={() => navigateTo('/')}
-        onConfigUpdated={(next) => setAppConfig(next)}
-        onLiveRateUpdated={(next) => setBcvRateInfo(next)}
+        onBackToApp={handleBackToApp}
+        onConfigUpdated={setAppConfig}
+        onLiveRateUpdated={setBcvRateInfo}
       />
     );
   }
