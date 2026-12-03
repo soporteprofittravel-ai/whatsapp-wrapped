@@ -1,17 +1,14 @@
-export type PaymentMethod = 'pago_movil' | 'zelle' | 'binance' | 'manual';
+export type PaymentMethod = 'pago_movil' | 'manual';
 export type OrderStatus = 'pending' | 'approved' | 'rejected';
 
 export interface AppConfig {
   id: number;
   price_usd: number;
   bcv_rate: number;
+  pago_movil_holder: string;
   pago_movil_bank: string;
   pago_movil_phone: string;
   pago_movil_ci: string;
-  zelle_email: string;
-  zelle_holder: string;
-  binance_id: string;
-  binance_email: string;
   support_whatsapp: string;
   updated_at?: string;
 }

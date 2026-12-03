@@ -1,6 +1,6 @@
 # ChatWrapped — Tu Wrapped de WhatsApp
 
-Web App móvil-first estilo Spotify Wrapped para analizar chats de WhatsApp 100% client-side (privacidad total), con 7 Stories interactivas, tarjeta descargable 9:16 para Instagram Stories, pasarela de pago freemium conectada a Supabase y panel `/admin`.
+Web App móvil-first estilo Spotify Wrapped para analizar chats de WhatsApp 100% client-side (privacidad total), con 7 Stories interactivas, tarjeta descargable 9:16 para Instagram Stories, pasarela de pago en Bolívares por Pago Móvil con tasa BCV en vivo conectada a Supabase y panel `/admin`.
 
 ## Características
 - **100% Privado (Client-Side):** El archivo `.txt` o `.zip` se procesa únicamente en el navegador usando `JSZip`.
@@ -13,8 +13,8 @@ Web App móvil-first estilo Spotify Wrapped para analizar chats de WhatsApp 100%
   5. Horario tóxico / nocturno (12AM–5AM), hora pico y día favorito (PRO)
   6. Diagnóstico de la relación + % de compatibilidad (PRO)
   7. Tarjeta resumen 9:16 exportable en PNG HD (1080×1920) compatible con navegadores internos de TikTok e Instagram (PRO)
-- **Freemium + Supabase:** Precio en USD y conversión automática a Bs. vía `app_config`, métodos Pago Móvil, Zelle y Binance con copiado en 1 clic, códigos únicos `WRP-XXXX` en `unlock_orders` y acceso ilimitado en `localStorage`.
-- **Panel `/admin`:** Protegido con `VITE_ADMIN_PIN`, aprobación/rechazo en 1 clic, botón de WhatsApp con mensaje prellenado, generador de códigos manuales VIP y editor en vivo de tasa BCV y datos de pago.
+- **Pago Móvil en Bolívares + Tasa BCV Automática:** Consulta `https://ve.dolarapi.com/v1/dolares/oficial` para calcular en vivo `price_usd * promedio` (con respaldo manual en `app_config` si falla la API), copiado de datos en 1 clic, códigos únicos `WRP-XXXX` en `unlock_orders` y acceso ilimitado en `localStorage`.
+- **Panel `/admin`:** Protegido con `VITE_ADMIN_PIN`, aprobación/rechazo en 1 clic, botón de WhatsApp con mensaje prellenado, generador de códigos manuales VIP y editor de Pago Móvil, WhatsApp de soporte y tasa BCV de respaldo.
 
 ## Configuración de Supabase
 1. Crea un proyecto en [Supabase](https://supabase.com).

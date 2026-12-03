@@ -15,8 +15,11 @@ import {
   Clock,
   XCircle,
   Save,
+  Radio,
 } from 'lucide-react';
 import type { AppConfig, OrderStatus, UnlockOrder } from '../types/supabase';
+import type { BcvRateResult } from '../lib/bcvRate';
+import { fetchLiveBcvRate, formatBolivares } from '../lib/bcvRate';
 import {
   createManualApprovedOrder,
   fetchAllOrders,
@@ -29,6 +32,7 @@ import {
 interface AdminPanelProps {
   onBackToApp: () => void;
   onConfigUpdated: (next: AppConfig) => void;
+  onLiveRateUpdated: (next: BcvRateResult) => void;
 }
 
 const ADMIN_PIN = (import.meta.env.VITE_ADMIN_PIN as string | undefined) || '2026';
@@ -36,15 +40,12 @@ const ADMIN_AUTH_SESSION_KEY = 'chatwrapped_admin_authed';
 
 const METHOD_LABELS: Record<string, string> = {
   pago_movil: 'Pago Móvil',
-  zelle: 'Zelle',
-  binance: 'Binance',
   manual: 'Regalo / Manual',
 };
 
 function normalizeWhatsappNumber(raw: string | null): string {
   if (!raw) return '';
   let digits = raw.replace(/\D/g, '');
-  // Si el usuario escribió formato venezolano local 0414... lo normalizamos a 58414...
   if (digits.length === 11 && digits.startsWith('0')) {
     digits = `58${digits.slice(1)}`;
   }
@@ -59,7 +60,11 @@ function buildApprovalWhatsappUrl(order: UnlockOrder): string {
   return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
-export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
+export function AdminPanel({
+  onBackToApp,
+  onConfigUpdated,
+  onLiveRateUpdated,
+}: AdminPanelProps) {
   const [authed, setAuthed] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(ADMIN_AUTH_SESSION_KEY) === 'true';
@@ -76,13 +81,16 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
+  // Tasa BCV en vivo
+  const [bcvRateInfo, setBcvRateInfo] = useState<BcvRateResult | null>(null);
+
   // Generador de código manual
   const [giftName, setGiftName] = useState('');
   const [giftWhatsapp, setGiftWhatsapp] = useState('');
   const [creatingGift, setCreatingGift] = useState(false);
   const [lastGiftOrder, setLastGiftOrder] = useState<UnlockOrder | null>(null);
 
-  // Configuración app_config
+  // Configuración app_config (solo Pago Móvil + Soporte + Precio + Tasa BCV respaldo)
   const [configForm, setConfigForm] = useState<Omit<AppConfig, 'id' | 'updated_at'> | null>(
     null
   );
@@ -96,17 +104,18 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
     setConfigForm({
       price_usd: cfg.price_usd,
       bcv_rate: cfg.bcv_rate,
+      pago_movil_holder: cfg.pago_movil_holder,
       pago_movil_bank: cfg.pago_movil_bank,
       pago_movil_phone: cfg.pago_movil_phone,
       pago_movil_ci: cfg.pago_movil_ci,
-      zelle_email: cfg.zelle_email,
-      zelle_holder: cfg.zelle_holder,
-      binance_id: cfg.binance_id,
-      binance_email: cfg.binance_email,
       support_whatsapp: cfg.support_whatsapp,
     });
+
+    const liveRate = await fetchLiveBcvRate(cfg.bcv_rate);
+    setBcvRateInfo(liveRate);
+    onLiveRateUpdated(liveRate);
     setLoadingOrders(false);
-  }, []);
+  }, [onLiveRateUpdated]);
 
   useEffect(() => {
     if (authed) {
@@ -169,7 +178,16 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
     }
 
     onConfigUpdated(data);
-    setConfigFeedback('Configuración guardada y sincronizada ✅');
+    if (bcvRateInfo?.source === 'fallback') {
+      const updatedFallback: BcvRateResult = {
+        rate: data.bcv_rate,
+        source: 'fallback',
+        fetchedAt: null,
+      };
+      setBcvRateInfo(updatedFallback);
+      onLiveRateUpdated(updatedFallback);
+    }
+    setConfigFeedback('Configuración guardada y sincronizada en Supabase ✅');
     setTimeout(() => setConfigFeedback(null), 3500);
   };
 
@@ -256,6 +274,10 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
       ? orders
       : orders.filter((o) => o.status === statusFilter);
 
+  const activeRate = bcvRateInfo?.rate ?? configForm?.bcv_rate ?? 64.5;
+  const previewPriceUsd = configForm?.price_usd ?? 3;
+  const previewBs = Math.round(previewPriceUsd * activeRate * 100) / 100;
+
   return (
     <div className="min-h-[100dvh] bg-[#09090B] text-white px-4 py-6">
       <div className="max-w-5xl mx-auto space-y-6">
@@ -271,14 +293,28 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
               <ArrowLeft className="w-4 h-4" />
             </button>
             <div>
-              <h1 className="font-display text-xl font-bold text-white flex items-center gap-2">
+              <h1 className="font-display text-xl font-bold text-white flex flex-wrap items-center gap-2">
                 Panel Administrativo
                 <span className="rounded-full bg-[#22C55E]/15 border border-[#22C55E]/35 px-2.5 py-0.5 text-[10px] font-bold text-[#22C55E]">
                   {isSupabaseConfigured ? 'SUPABASE LIVE' : 'MODO LOCAL'}
                 </span>
+                {bcvRateInfo && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${
+                      bcvRateInfo.source === 'live'
+                        ? 'bg-[#3B82F6]/15 border-[#3B82F6]/35 text-blue-300'
+                        : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3" />
+                    {bcvRateInfo.source === 'live'
+                      ? `Tasa BCV en vivo: Bs. ${formatBolivares(bcvRateInfo.rate)}`
+                      : `Tasa BCV respaldo: Bs. ${formatBolivares(bcvRateInfo.rate)}`}
+                  </span>
+                )}
               </h1>
-              <p className="text-xs text-white/55">
-                Aprueba pagos en 1 clic, genera códigos VIP y actualiza la tasa BCV.
+              <p className="text-xs text-white/55 mt-0.5">
+                Aprueba pagos de Pago Móvil en 1 clic, genera códigos VIP y administra tus datos.
               </p>
             </div>
           </div>
@@ -301,7 +337,7 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
             <div className="rounded-3xl bg-[#111116] border border-white/12 p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display font-bold text-lg">
-                  Órdenes de Pago
+                  Órdenes de Pago Móvil
                 </h2>
                 <div className="flex items-center gap-1.5 bg-black/50 p-1 rounded-xl border border-white/10">
                   {(
@@ -411,7 +447,7 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
                           <div>
                             <p className="text-[10px] text-white/45 uppercase">Método</p>
                             <p className="font-bold text-white">
-                              {METHOD_LABELS[order.payment_method] || order.payment_method}
+                              {METHOD_LABELS[order.payment_method] || 'Pago Móvil'}
                             </p>
                           </div>
                           <div>
@@ -422,12 +458,18 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
                           </div>
                           <div>
                             <p className="text-[10px] text-white/45 uppercase">Monto</p>
-                            <p className="font-bold text-white">
-                              ${Number(order.amount_usd).toFixed(2)}
+                            <p className="font-bold text-[#22C55E]">
                               {order.amount_bs && Number(order.amount_bs) > 0
-                                ? ` / Bs.${Number(order.amount_bs).toFixed(2)}`
-                                : ''}
+                                ? `Bs. ${formatBolivares(Number(order.amount_bs))}`
+                                : Number(order.amount_usd) > 0
+                                ? `Bs. ${formatBolivares(Number(order.amount_usd) * activeRate)}`
+                                : 'Gratis'}
                             </p>
+                            {Number(order.amount_usd) > 0 && (
+                              <p className="text-[10px] text-white/50">
+                                (${Number(order.amount_usd).toFixed(2)})
+                              </p>
+                            )}
                           </div>
                         </div>
 
@@ -481,7 +523,7 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
             </div>
           </section>
 
-          {/* COLUMNA DERECHA: CÓDIGO MANUAL + APP_CONFIG */}
+          {/* COLUMNA DERECHA: CÓDIGO MANUAL + APP_CONFIG (SOLO PAGO MÓVIL) */}
           <section className="lg:col-span-5 space-y-5">
             {/* Generar Código Manual */}
             <div className="rounded-3xl bg-[#111116] border border-white/12 p-4 space-y-3">
@@ -562,7 +604,7 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
               )}
             </div>
 
-            {/* Configuración de Tasa BCV, Precio y Cuentas */}
+            {/* Configuración de Precio, Tasa BCV (Respaldo) y Pago Móvil */}
             <div className="rounded-3xl bg-[#111116] border border-white/12 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <div className="h-8 w-8 rounded-xl bg-[#3B82F6]/20 flex items-center justify-center">
@@ -570,10 +612,14 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
                 </div>
                 <div>
                   <h2 className="font-display font-bold text-base">
-                    Tasa BCV y Datos de Pago
+                    Pago Móvil y Tasa BCV
                   </h2>
                   <p className="text-[11px] text-white/55">
-                    Actualiza `app_config` en tiempo real.
+                    Cobro actual al usuario:{' '}
+                    <strong className="text-[#22C55E]">
+                      Bs. {formatBolivares(previewBs)}
+                    </strong>{' '}
+                    (${previewPriceUsd.toFixed(2)})
                   </p>
                 </div>
               </div>
@@ -601,7 +647,7 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-white/55 mb-1">
-                        Tasa BCV (Bs/USD)
+                        Tasa BCV (Respaldo)
                       </label>
                       <input
                         type="number"
@@ -618,92 +664,84 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
                       />
                     </div>
                   </div>
+                  <p className="text-[10.5px] text-white/45 leading-snug">
+                    La tasa se toma automáticamente de la API BCV en vivo. El valor de respaldo solo se usa si la API externa no responde.
+                  </p>
 
                   <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
                     <p className="text-[10px] font-bold uppercase text-[#22C55E]">
-                      Pago Móvil
+                      Datos de Pago Móvil
                     </p>
-                    <input
-                      type="text"
-                      value={configForm.pago_movil_bank}
-                      onChange={(e) =>
-                        setConfigForm({ ...configForm, pago_movil_bank: e.target.value })
-                      }
-                      placeholder="Banco"
-                      className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                    />
+                    <div>
+                      <label className="block text-[10px] text-white/50 mb-1">
+                        Titular / Nombre comercial
+                      </label>
+                      <input
+                        type="text"
+                        value={configForm.pago_movil_holder}
+                        onChange={(e) =>
+                          setConfigForm({
+                            ...configForm,
+                            pago_movil_holder: e.target.value,
+                          })
+                        }
+                        placeholder="Ej. ChatWrapped VE / Tu Nombre"
+                        className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-white/50 mb-1">
+                        Banco
+                      </label>
+                      <input
+                        type="text"
+                        value={configForm.pago_movil_bank}
+                        onChange={(e) =>
+                          setConfigForm({ ...configForm, pago_movil_bank: e.target.value })
+                        }
+                        placeholder="Ej. Banesco (0134)"
+                        className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={configForm.pago_movil_phone}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, pago_movil_phone: e.target.value })
-                        }
-                        placeholder="Teléfono"
-                        className="rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        value={configForm.pago_movil_ci}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, pago_movil_ci: e.target.value })
-                        }
-                        placeholder="Cédula / RIF"
-                        className="rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
+                      <div>
+                        <label className="block text-[10px] text-white/50 mb-1">
+                          Teléfono
+                        </label>
+                        <input
+                          type="text"
+                          value={configForm.pago_movil_phone}
+                          onChange={(e) =>
+                            setConfigForm({
+                              ...configForm,
+                              pago_movil_phone: e.target.value,
+                            })
+                          }
+                          placeholder="0414-1234567"
+                          className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-white/50 mb-1">
+                          Cédula / RIF
+                        </label>
+                        <input
+                          type="text"
+                          value={configForm.pago_movil_ci}
+                          onChange={(e) =>
+                            setConfigForm({ ...configForm, pago_movil_ci: e.target.value })
+                          }
+                          placeholder="V-25000000"
+                          className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
+                        />
+                      </div>
                     </div>
                   </div>
 
                   <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
-                    <p className="text-[10px] font-bold uppercase text-[#8B5CF6]">
-                      Zelle
+                    <p className="text-[10px] font-bold uppercase text-[#25D366]">
+                      WhatsApp de Soporte
                     </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={configForm.zelle_email}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, zelle_email: e.target.value })
-                        }
-                        placeholder="Correo Zelle"
-                        className="rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        value={configForm.zelle_holder}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, zelle_holder: e.target.value })
-                        }
-                        placeholder="Titular"
-                        className="rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-2">
-                    <p className="text-[10px] font-bold uppercase text-[#3B82F6]">
-                      Binance & Soporte
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={configForm.binance_id}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, binance_id: e.target.value })
-                        }
-                        placeholder="Binance Pay ID"
-                        className="rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        value={configForm.binance_email}
-                        onChange={(e) =>
-                          setConfigForm({ ...configForm, binance_email: e.target.value })
-                        }
-                        placeholder="Correo Binance"
-                        className="rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
-                      />
-                    </div>
                     <input
                       type="text"
                       value={configForm.support_whatsapp}
@@ -713,7 +751,7 @@ export function AdminPanel({ onBackToApp, onConfigUpdated }: AdminPanelProps) {
                           support_whatsapp: e.target.value,
                         })
                       }
-                      placeholder="WhatsApp Soporte (ej. 584141234567)"
+                      placeholder="Ej. 584141234567"
                       className="w-full rounded-lg bg-black/50 border border-white/12 px-3 py-2 text-xs text-white"
                     />
                   </div>

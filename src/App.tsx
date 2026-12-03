@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ChatAnalytics } from './types/chat';
 import type { AppConfig } from './types/supabase';
+import type { BcvRateResult } from './lib/bcvRate';
+import { fetchLiveBcvRate } from './lib/bcvRate';
 import { DEFAULT_APP_CONFIG, fetchAppConfig } from './lib/supabase';
 import { extractTextFromFile, parseWhatsAppText } from './lib/chatParser';
 import { analyzeChatMessages } from './lib/chatAnalytics';
@@ -19,6 +21,11 @@ function isAdminPath(): boolean {
 export function App() {
   const [adminRoute, setAdminRoute] = useState<boolean>(() => isAdminPath());
   const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
+  const [bcvRateInfo, setBcvRateInfo] = useState<BcvRateResult>({
+    rate: DEFAULT_APP_CONFIG.bcv_rate,
+    source: 'fallback',
+    fetchedAt: null,
+  });
 
   const [analytics, setAnalytics] = useState<ChatAnalytics | null>(null);
   const [isDemo, setIsDemo] = useState(false);
@@ -42,9 +49,17 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void fetchAppConfig().then((cfg) => {
-      if (active) setAppConfig(cfg);
-    });
+    const initConfigAndRate = async () => {
+      const cfg = await fetchAppConfig();
+      if (!active) return;
+      setAppConfig(cfg);
+
+      const rateInfo = await fetchLiveBcvRate(cfg.bcv_rate);
+      if (!active) return;
+      setBcvRateInfo(rateInfo);
+    };
+
+    void initConfigAndRate();
     return () => {
       active = false;
     };
@@ -94,6 +109,7 @@ export function App() {
       <AdminPanel
         onBackToApp={() => navigateTo('/')}
         onConfigUpdated={(next) => setAppConfig(next)}
+        onLiveRateUpdated={(next) => setBcvRateInfo(next)}
       />
     );
   }
@@ -134,6 +150,7 @@ export function App() {
         open={paymentModalOpen}
         initialTab={paymentModalTab}
         config={appConfig}
+        bcvRateInfo={bcvRateInfo}
         onClose={() => setPaymentModalOpen(false)}
         onUnlocked={(code) => setUnlockedCode(code)}
       />
