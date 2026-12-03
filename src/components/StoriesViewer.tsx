@@ -26,6 +26,7 @@ import {
   formatNumber,
 } from '../lib/chatAnalytics';
 import { generateStoryPngDataUrl } from '../lib/storyCanvas';
+import { getShareQrDataUrl } from '../lib/qrCode';
 import { StoryShareModal } from './StoryShareModal';
 
 interface StoriesViewerProps {
@@ -61,7 +62,22 @@ export function StoriesViewer({
   const [generatingPng, setGeneratingPng] = useState(false);
   const [shareImage, setShareImage] = useState<string | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const touchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getShareQrDataUrl(240)
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        // ignore QR preview errors
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isLockedSlide = !isPro && slideIndex >= 2;
 
@@ -759,10 +775,34 @@ export function StoriesViewer({
                     </div>
                   </div>
 
-                  {/* Marca sutil abajo */}
-                  <p className="text-center text-[10px] text-white/45 pt-1 font-medium">
-                    Haz el tuyo en <span className="text-white/75 font-bold">ChatWrapped</span>
-                  </p>
+                  {/* Pie de página horizontal con marca, CTA y QR local */}
+                  <div className="mt-1 rounded-2xl bg-white/[0.05] border border-white/12 px-3 py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display font-bold text-[17px] leading-tight tracking-tight text-white">
+                        Chat<span className="text-[#22C55E]">Wrapped</span>
+                      </p>
+                      <p className="text-[12px] font-semibold text-white leading-snug mt-0.5">
+                        Escanea y haz el tuyo
+                      </p>
+                      <p className="text-[8.5px] font-bold tracking-wide text-white/60 uppercase leading-tight mt-1">
+                        100% PRIVADO • ANALIZADO EN TU TELÉFONO
+                      </p>
+                    </div>
+
+                    <div className="flex-shrink-0 rounded-2xl bg-white p-1.5 shadow-md">
+                      {qrDataUrl ? (
+                        <img
+                          src={qrDataUrl}
+                          alt="Escanea el QR de ChatWrapped"
+                          width={76}
+                          height={76}
+                          className="w-[76px] h-[76px] block rounded-lg"
+                        />
+                      ) : (
+                        <div className="w-[76px] h-[76px] rounded-lg bg-zinc-200 animate-pulse" />
+                      )}
+                    </div>
+                  </div>
                 </div>
               </div>
 

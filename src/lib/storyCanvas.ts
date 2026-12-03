@@ -1,5 +1,6 @@
 import type { ChatAnalytics } from '../types/chat';
 import { formatDurationMinutes, formatHour12, formatNumber } from './chatAnalytics';
+import { getShareQrDataUrl } from './qrCode';
 
 function roundRect(
   ctx: CanvasRenderingContext2D,
@@ -54,9 +55,19 @@ function drawWrappedText(
   return lines.length * lineHeight;
 }
 
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('No se pudo renderizar el código QR en el Canvas.'));
+    img.src = src;
+  });
+}
+
 /**
  * Genera una imagen PNG en alta resolución (1080x1920 — 9:16 Instagram Stories)
- * usando HTML5 Canvas nativo para compatibilidad 100% en iOS, Android, TikTok e IG WebView.
+ * usando HTML5 Canvas nativo + QR local en base64 (cero CORS) para compatibilidad 100%
+ * en iOS, Android, TikTok e IG WebView.
  */
 export async function generateStoryPngDataUrl(
   analytics: ChatAnalytics
@@ -71,6 +82,9 @@ export async function generateStoryPngDataUrl(
       // continuar con fuentes disponibles
     }
   }
+
+  const qrDataUrl = await getShareQrDataUrl(360);
+  const qrImage = await loadImage(qrDataUrl);
 
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -107,7 +121,7 @@ export async function generateStoryPngDataUrl(
 
   // 3. Cabecera / Badge superior
   ctx.save();
-  roundRect(ctx, 84, 118, 370, 64, 32);
+  roundRect(ctx, 84, 110, 370, 64, 32);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
@@ -116,18 +130,18 @@ export async function generateStoryPngDataUrl(
 
   ctx.fillStyle = '#22C55E';
   ctx.beginPath();
-  ctx.arc(124, 150, 10, 0, Math.PI * 2);
+  ctx.arc(124, 142, 10, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '700 28px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('CHATWRAPPED 2026', 150, 160);
+  ctx.fillText('CHATWRAPPED 2026', 150, 152);
   ctx.restore();
 
   // Título del chat
   ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
   ctx.font = '600 32px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('NUESTRO RESUMEN DE WHATSAPP', 84, 260);
+  ctx.fillText('NUESTRO RESUMEN DE WHATSAPP', 84, 248);
 
   const truncatedTitle =
     analytics.chatTitle.length > 26
@@ -136,13 +150,13 @@ export async function generateStoryPngDataUrl(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '800 72px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(truncatedTitle, 84, 348);
+  ctx.fillText(truncatedTitle, 84, 334);
 
   // 4. Tarjeta Hero de Diagnóstico + Compatibilidad
   const heroX = 84;
-  const heroY = 410;
+  const heroY = 392;
   const heroW = W - 168;
-  const heroH = 340;
+  const heroH = 330;
 
   const heroGrad = ctx.createLinearGradient(heroX, heroY, heroX + heroW, heroY + heroH);
   heroGrad.addColorStop(0, analytics.diagnosis.accentFrom);
@@ -153,21 +167,20 @@ export async function generateStoryPngDataUrl(
   ctx.fillStyle = heroGrad;
   ctx.fill();
 
-  // Sutil overlay oscuro para legibilidad
   roundRect(ctx, heroX, heroY, heroW, heroH, 44);
   ctx.fillStyle = 'rgba(9, 9, 11, 0.22)';
   ctx.fill();
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
   ctx.font = '700 26px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('DIAGNÓSTICO OFICIAL', heroX + 48, heroY + 72);
+  ctx.fillText('DIAGNÓSTICO OFICIAL', heroX + 48, heroY + 70);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '800 58px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
-  drawWrappedText(ctx, analytics.diagnosis.title, heroX + 48, heroY + 148, heroW - 310, 68, 2);
+  drawWrappedText(ctx, analytics.diagnosis.title, heroX + 48, heroY + 144, heroW - 310, 68, 2);
 
   // Pill de compatibilidad a la derecha
-  roundRect(ctx, heroX + heroW - 236, heroY + 74, 188, 188, 36);
+  roundRect(ctx, heroX + heroW - 236, heroY + 68, 188, 188, 36);
   ctx.fillStyle = 'rgba(9, 9, 11, 0.45)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
@@ -177,15 +190,15 @@ export async function generateStoryPngDataUrl(
   ctx.textAlign = 'center';
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '800 74px "Space Grotesk", sans-serif';
-  ctx.fillText(`${analytics.diagnosis.compatibility}%`, heroX + heroW - 142, heroY + 178);
+  ctx.fillText(`${analytics.diagnosis.compatibility}%`, heroX + heroW - 142, heroY + 172);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
   ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('MATCH', heroX + heroW - 142, heroY + 220);
+  ctx.fillText('MATCH', heroX + heroW - 142, heroY + 214);
   ctx.textAlign = 'left';
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
   ctx.font = '500 27px "Plus Jakarta Sans", sans-serif';
-  drawWrappedText(ctx, analytics.diagnosis.subtitle, heroX + 48, heroY + 286, heroW - 96, 36, 1);
+  drawWrappedText(ctx, analytics.diagnosis.subtitle, heroX + 48, heroY + 280, heroW - 96, 36, 1);
   ctx.restore();
 
   // 5. Grid 2x2 con los 4 datos más impactantes
@@ -224,8 +237,8 @@ export async function generateStoryPngDataUrl(
 
   const cardGap = 28;
   const cardW = (heroW - cardGap) / 2;
-  const cardH = 300;
-  const gridStartY = 790;
+  const cardH = 292;
+  const gridStartY = 758;
 
   cards.forEach((card, index) => {
     const col = index % 2;
@@ -241,28 +254,27 @@ export async function generateStoryPngDataUrl(
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Barra de acento superior
-    roundRect(ctx, x + 36, y + 36, 68, 10, 5);
+    roundRect(ctx, x + 36, y + 34, 68, 10, 5);
     ctx.fillStyle = card.accent;
     ctx.fill();
 
     ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
     ctx.font = '700 23px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(card.label, x + 36, y + 96);
+    ctx.fillText(card.label, x + 36, y + 92);
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 58px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(card.value, x + 36, y + 188);
+    ctx.font = '800 56px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(card.value, x + 36, y + 182);
 
     ctx.fillStyle = card.accent;
-    ctx.font = '600 27px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(card.sub, x + 36, y + 248);
+    ctx.font = '600 26px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(card.sub, x + 36, y + 242);
     ctx.restore();
   });
 
-  // 6. Franja inferior de Emojis Top & Palabra Top
+  // 6. Franja de Emojis Top & Palabra Top
   const stripY = gridStartY + cardH * 2 + cardGap + 28;
-  const stripH = 210;
+  const stripH = 190;
 
   ctx.save();
   roundRect(ctx, heroX, stripY, heroW, stripH, 38);
@@ -286,28 +298,67 @@ export async function generateStoryPngDataUrl(
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
   ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('EMOJIS TOP', heroX + 42, stripY + 66);
-  ctx.fillText('PALABRA #1', heroX + heroW - 320, stripY + 66);
+  ctx.fillText('EMOJIS TOP', heroX + 42, stripY + 62);
+  ctx.fillText('PALABRA #1', heroX + heroW - 320, stripY + 62);
 
-  ctx.font = '700 56px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+  ctx.font = '700 54px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(topEmojiString, heroX + 42, stripY + 150);
+  ctx.fillText(topEmojiString, heroX + 42, stripY + 140);
 
-  ctx.font = '800 48px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
+  ctx.font = '800 46px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
   ctx.fillStyle = '#22C55E';
-  ctx.fillText(topWordText, heroX + heroW - 320, stripY + 148);
+  ctx.fillText(topWordText, heroX + heroW - 320, stripY + 138);
   ctx.restore();
 
-  // 7. Marca sutil inferior ("Haz el tuyo en ChatWrapped")
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
-  ctx.font = '600 30px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('Haz el tuyo en ChatWrapped', W / 2, 1790);
+  // 7. Pie de página horizontal limpio (izq: marca + CTA + privacidad / der: QR en recuadro blanco)
+  const footerY = stripY + stripH + 34;
+  const footerH = 224;
 
-  ctx.fillStyle = 'rgba(34, 197, 94, 0.85)';
-  ctx.font = '700 24px "Space Grotesk", sans-serif';
-  ctx.fillText('100% PRIVADO • ANALIZADO EN TU TELÉFONO', W / 2, 1838);
+  ctx.save();
+  roundRect(ctx, heroX, footerY, heroW, footerH, 40);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Izquierda: ChatWrapped + CTA + subtítulo privacidad (centrado verticalmente)
+  const textX = heroX + 42;
+  const titleY = footerY + 82;
+
+  ctx.font = '800 52px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('Chat', textX, titleY);
+  const chatWordWidth = ctx.measureText('Chat').width;
+  ctx.fillStyle = '#22C55E';
+  ctx.fillText('Wrapped', textX + chatWordWidth, titleY);
+
+  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText('Escanea y haz el tuyo', textX, footerY + 136);
+
+  ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+  ctx.fillText('100% PRIVADO • ANALIZADO EN TU TELÉFONO', textX, footerY + 178);
+
+  // Derecha: Código QR nítido dentro de recuadro blanco con bordes redondeados y padding
+  const qrBoxSize = 180;
+  const qrBoxX = heroX + heroW - qrBoxSize - 22;
+  const qrBoxY = footerY + (footerH - qrBoxSize) / 2;
+  const qrPad = 14;
+
+  roundRect(ctx, qrBoxX, qrBoxY, qrBoxSize, qrBoxSize, 26);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(
+    qrImage,
+    qrBoxX + qrPad,
+    qrBoxY + qrPad,
+    qrBoxSize - qrPad * 2,
+    qrBoxSize - qrPad * 2
+  );
   ctx.restore();
 
   return canvas.toDataURL('image/png', 1.0);
